@@ -1,0 +1,287 @@
+/// Data model and pure operations for jot notes.
+namespace jot
+
+@derive(std.Json)
+pub struct Note {
+    pub id: u64
+    pub text: str
+    pub body: str
+    pub done: bool
+    pub priority: str
+    pub tags: Vec<str>
+    pub due: str
+    pub created_at: i64
+    pub updated_at: i64
+    pub done_at: i64
+}
+
+@derive(std.Json)
+pub struct Store {
+    pub version: u64
+    pub next_id: u64
+    pub notes: Vec<Note>
+}
+
+pub fn empty_store() -> Store {
+    Store { version: 1, next_id: 1, notes: [] }
+}
+
+pub fn priority_rank(p: str) -> u64 {
+    if p == "high" { 0 } else if p == "med" { 1 } else { 2 }
+}
+
+pub fn is_valid_priority(p: str) -> bool {
+    p == "low" || p == "med" || p == "high"
+}
+
+pub fn normalize_priority(p: str) -> str {
+    if p == "high" || p == "h" || p == "3" {
+        "high"
+    } else if p == "low" || p == "l" || p == "1" {
+        "low"
+    } else if p == "med" || p == "medium" || p == "m" || p == "2" || p == "" {
+        "med"
+    } else {
+        p.clone()
+    }
+}
+
+pub fn has_tag(tags: Vec<str>, tag: str) -> bool {
+    for t in tags {
+        if t == tag { return true }
+    }
+    false
+}
+
+pub fn add_tag(move tags: Vec<str>, tag: str) -> Vec<str> {
+    if !has_tag(tags, tag) && !tag.is_empty() {
+        tags.push(tag.clone())
+    }
+    tags
+}
+
+pub fn remove_tag(move tags: Vec<str>, tag: str) -> Vec<str> {
+    tags.retain { t => t != tag }
+    tags
+}
+
+pub fn clone_tags(tags: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in tags { out.push(t.clone()) }
+    out
+}
+
+pub fn find_index(notes: Vec<Note>, id: u64) -> u64 fails { NotFound } {
+    for i in 0..notes.len() {
+        if notes[i].id == id { return i }
+    }
+    fail NotFound {}
+}
+
+pub fn find_note(notes: Vec<Note>, id: u64) -> Note fails { NotFound } {
+    let i = find_index(notes, id)?
+    clone_note(notes[i])
+}
+
+pub fn clone_note(n: Note) -> Note {
+    Note {
+        id: n.id
+        text: n.text.clone()
+        body: n.body.clone()
+        done: n.done
+        priority: n.priority.clone()
+        tags: clone_tags(n.tags)
+        due: n.due.clone()
+        created_at: n.created_at
+        updated_at: n.updated_at
+        done_at: n.done_at
+    }
+}
+
+priv fn clone_notes(notes: Vec<Note>) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for n in notes { out.push(clone_note(n)) }
+    out
+}
+
+pub fn clone_store(s: Store) -> Store {
+    Store { version: s.version, next_id: s.next_id, notes: clone_notes(s.notes) }
+}
+
+pub fn add_note(move s: Store, text: str, body: str, priority: str, tags: Vec<str>, due: str, now: i64) -> Store {
+    let note = Note {
+        id: s.next_id
+        text: text.clone()
+        body: body.clone()
+        done: false
+        priority: priority.clone()
+        tags: clone_tags(tags)
+        due: due.clone()
+        created_at: now
+        updated_at: now
+        done_at: 0
+    }
+    s.notes.push(note)
+    s.next_id = s.next_id + 1
+    s
+}
+
+pub fn mark_done(move s: Store, id: u64, now: i64) -> Store fails { NotFound } {
+    let i = find_index(s.notes, id)?
+    let n = clone_note(s.notes[i])
+    let done_at = if n.done { n.done_at } else { now }
+    s.notes.items.set(i, Note { done: true, done_at: done_at, updated_at: now, ..n })
+    s
+}
+
+pub fn mark_undone(move s: Store, id: u64, now: i64) -> Store fails { NotFound } {
+    let i = find_index(s.notes, id)?
+    let n = clone_note(s.notes[i])
+    s.notes.items.set(i, Note { done: false, done_at: 0, updated_at: now, ..n })
+    s
+}
+
+pub fn remove_note(move s: Store, id: u64) -> Store fails { NotFound } {
+    let i = find_index(s.notes, id)?
+    let out: Vec<Note> = []
+    for j in 0..s.notes.len() {
+        if j != i { out.push(clone_note(s.notes[j])) }
+    }
+    s.notes = out
+    s
+}
+
+priv fn edit_note(move s: Store, id: u64, text: str, body: str, priority: str, tags: Vec<str>, due: str, now: i64, set_body: bool, set_priority: bool, set_tags: bool, set_due: bool) -> Store fails { NotFound } {
+    let i = find_index(s.notes, id)?
+    let n = clone_note(s.notes[i])
+    let new_text = if text.is_empty() { n.text.clone() } else { text.clone() }
+    let new_body = if set_body { body.clone() } else { n.body.clone() }
+    let new_priority = if set_priority { priority.clone() } else { n.priority.clone() }
+    let new_tags = if set_tags { clone_tags(tags) } else { clone_tags(n.tags) }
+    let new_due = if set_due { due.clone() } else { n.due.clone() }
+    s.notes.items.set(i, Note {
+        text: new_text
+        body: new_body
+        priority: new_priority
+        tags: new_tags
+        due: new_due
+        updated_at: now
+        ..n
+    })
+    s
+}
+
+pub fn set_body(move s: Store, id: u64, body: str, append: bool, now: i64) -> Store fails { NotFound } {
+    let i = find_index(s.notes, id)?
+    let n = clone_note(s.notes[i])
+    let new_body = if append && !n.body.is_empty() {
+        "${n.body}\n$body"
+    } else {
+        body.clone()
+    }
+    s.notes.items.set(i, Note { body: new_body, updated_at: now, ..n })
+    s
+}
+
+pub fn set_priority(move s: Store, id: u64, priority: str, now: i64) -> Store fails { NotFound } {
+    let i = find_index(s.notes, id)?
+    let n = clone_note(s.notes[i])
+    s.notes.items.set(i, Note { priority: priority.clone(), updated_at: now, ..n })
+    s
+}
+
+pub fn set_due(move s: Store, id: u64, due: str, now: i64) -> Store fails { NotFound } {
+    let i = find_index(s.notes, id)?
+    let n = clone_note(s.notes[i])
+    s.notes.items.set(i, Note { due: due.clone(), updated_at: now, ..n })
+    s
+}
+
+pub fn add_tags_to_note(move s: Store, id: u64, tags: Vec<str>, now: i64) -> Store fails { NotFound } {
+    let i = find_index(s.notes, id)?
+    let n = clone_note(s.notes[i])
+    let new_tags = clone_tags(n.tags)
+    for t in tags {
+        new_tags = add_tag(move new_tags, t)
+    }
+    s.notes.items.set(i, Note { tags: new_tags, updated_at: now, ..n })
+    s
+}
+
+pub fn remove_tags_from_note(move s: Store, id: u64, tags: Vec<str>, now: i64) -> Store fails { NotFound } {
+    let i = find_index(s.notes, id)?
+    let n = clone_note(s.notes[i])
+    let new_tags = clone_tags(n.tags)
+    for t in tags {
+        new_tags = remove_tag(move new_tags, t)
+    }
+    s.notes.items.set(i, Note { tags: new_tags, updated_at: now, ..n })
+    s
+}
+
+pub fn clear_done(move s: Store) -> Store {
+    let out: Vec<Note> = []
+    for n in s.notes {
+        if !n.done { out.push(clone_note(n)) }
+    }
+    s.notes = out
+    s
+}
+
+pub fn clear_all() -> Store {
+    empty_store()
+}
+
+pub fn is_overdue(n: Note, today: str) -> bool {
+    !n.done && !n.due.is_empty() && n.due < today
+}
+
+pub fn matches_query(n: Note, q: str) -> bool {
+    let ql = std.text.lower(q)
+    if std.text.lower(n.text).contains(ql) { return true }
+    if std.text.lower(n.body).contains(ql) { return true }
+    for t in n.tags {
+        if std.text.lower(t).contains(ql) { return true }
+    }
+    false
+}
+
+pub fn sort_notes(move notes: Vec<Note>, sort_by: str, desc: bool) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for n in notes {
+        let inserted = false
+        let next: Vec<Note> = []
+        for i in 0..out.len() {
+            if !inserted && note_less(n, out[i], sort_by) != desc {
+                next.push(clone_note(n))
+                inserted = true
+            }
+            next.push(clone_note(out[i]))
+        }
+        if !inserted { next.push(clone_note(n)) }
+        out = next
+    }
+    out
+}
+
+/// Returns true if a should come before b for ascending order.
+pub fn note_less(a: Note, b: Note, sort_by: str) -> bool {
+    if sort_by == "prio" || sort_by == "priority" {
+        let ra = priority_rank(a.priority)
+        let rb = priority_rank(b.priority)
+        if ra != rb { return ra < rb }
+    } else if sort_by == "due" {
+        let da = if a.due.is_empty() { "9999-99-99" } else { a.due }
+        let db = if b.due.is_empty() { "9999-99-99" } else { b.due }
+        if da != db { return da < db }
+    } else if sort_by == "created" {
+        if a.created_at != b.created_at { return a.created_at < b.created_at }
+    } else if sort_by == "text" {
+        let ta = std.text.lower(a.text)
+        let tb = std.text.lower(b.text)
+        if ta != tb { return ta < tb }
+    } else {
+        if a.id != b.id { return a.id < b.id }
+    }
+    a.id < b.id
+}

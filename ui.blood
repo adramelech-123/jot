@@ -1,0 +1,383 @@
+/// ANSI styling and rendering for jot.
+namespace jot
+
+@derive(Copy)
+pub struct Style {
+    pub color: bool
+}
+
+pub fn style_on() -> Style { Style { color: true } }
+pub fn style_off() -> Style { Style { color: false } }
+
+pub fn esc(code: str, s: Style) -> str {
+    if s.color { "\x1b[${code}m" } else { "" }
+}
+
+pub fn reset(s: Style) -> str { if s.color { "\x1b[0m" } else { "" } }
+pub fn bold(s: Style) -> str { esc("1", s) }
+pub fn dim(s: Style) -> str { esc("2", s) }
+pub fn red(s: Style) -> str { esc("31", s) }
+pub fn green(s: Style) -> str { esc("32", s) }
+pub fn yellow(s: Style) -> str { esc("33", s) }
+pub fn blue(s: Style) -> str { esc("34", s) }
+pub fn magenta(s: Style) -> str { esc("35", s) }
+pub fn cyan(s: Style) -> str { esc("36", s) }
+pub fn gray(s: Style) -> str { esc("90", s) }
+pub fn bold_red(s: Style) -> str { esc("1;31", s) }
+pub fn bold_green(s: Style) -> str { esc("1;32", s) }
+pub fn bold_cyan(s: Style) -> str { esc("1;36", s) }
+pub fn bold_yellow(s: Style) -> str { esc("1;33", s) }
+pub fn bold_white(s: Style) -> str { esc("1;37", s) }
+
+pub fn paint(text: str, code: str, s: Style) -> str {
+    if !s.color || code.is_empty() { return text.clone() }
+    "\x1b[${code}m${text}\x1b[0m"
+}
+
+pub fn icon_done(s: Style) -> str { paint("[✔]", "1;32", s) }
+pub fn icon_open(s: Style) -> str { paint("[ ]", "36", s) }
+
+pub fn prio_badge(p: str, s: Style) -> str {
+    if p == "high" { paint("!!!", "1;31", s) }
+    else if p == "low" { paint(" · ", "90", s) }
+    else { paint(" !!", "33", s) }
+}
+
+pub fn prio_label(p: str, s: Style) -> str {
+    if p == "high" { paint("high", "1;31", s) }
+    else if p == "low" { paint("low ", "90", s) }
+    else { paint("med ", "33", s) }
+}
+
+pub fn pad_right(text: str, width: u64) -> str {
+    let out = text.clone()
+    let n = text_display_len(text)
+    if n < width {
+        let i = n
+        while i < width {
+            out.push(" ")
+            i = i + 1
+        }
+    }
+    out
+}
+
+pub fn pad_left(text: str, width: u64) -> str {
+    let n = text_display_len(text)
+    if n >= width { return text.clone() }
+    let out = ""
+    let i = n
+    while i < width {
+        out.push(" ")
+        i = i + 1
+    }
+    out.push(text)
+    out
+}
+
+/// Approx display len (counts bytes for ASCII; good enough for our UI).
+pub fn text_display_len(text: str) -> u64 {
+    text.len()
+}
+
+pub fn truncate(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    if max <= 3 { return "..." }
+    let end = std.text.floor_char_boundary(text, max - 3)
+    let out = text[0..end].clone()
+    out.push("...")
+    out
+}
+
+pub fn render_tags(tags: Vec<str>, s: Style) -> str {
+    if tags.len() == 0 { return "" }
+    let out = ""
+    let first = true
+    for t in tags {
+        if !first { out.push(" ") }
+        out.push(paint("#$t", "35", s))
+        first = false
+    }
+    out
+}
+
+pub fn render_due(due: str, done: bool, today: str, s: Style) -> str {
+    if due.is_empty() { return paint("    -     ", "90", s) }
+    if !done && due < today {
+        return paint("$due !", "1;31", s)
+    }
+    if !done && due == today {
+        return paint("$due *", "1;33", s)
+    }
+    if done {
+        return paint(due, "90", s)
+    }
+    paint(due, "33", s)
+}
+
+pub fn render_note_row(n: Note, today: str, s: Style, show_status: bool) -> str {
+    let out = ""
+    let id_s = pad_left("${n.id}", 3)
+    out.push(paint(id_s, "90", s))
+    out.push(" ")
+    if show_status {
+        if n.done { out.push(icon_done(s)) } else { out.push(icon_open(s)) }
+        out.push(" ")
+    } else {
+        if n.done { out.push(icon_done(s)) } else { out.push(icon_open(s)) }
+        out.push(" ")
+    }
+    out.push(prio_badge(n.priority, s))
+    out.push(" ")
+    out.push(render_due(n.due, n.done, today, s))
+    out.push("  ")
+    let shown = truncate(n.text, 80)
+    let text = if n.done { paint(shown, "90", s) } else { paint(shown, "1;37", s) }
+    out.push(text)
+    if n.tags.len() > 0 {
+        out.push("  ")
+        out.push(render_tags(n.tags, s))
+    }
+    if !n.body.is_empty() {
+        out.push(paint("  [+note]", "90", s))
+    }
+    out
+}
+
+pub fn render_list(notes: Vec<Note>, today: str, s: Style, title: str) -> str {
+    let out = ""
+    out.push("\n")
+    out.push(paint("  jot", "1;36", s))
+    out.push(paint(" — $title", "2", s))
+    out.push("\n")
+    out.push(paint("  ────────────────────────────────────────────────────────────", "90", s))
+    out.push("\n")
+    if notes.len() == 0 {
+        out.push("\n")
+        out.push(paint("  nothing here yet.", "90", s))
+        out.push("\n")
+        out.push(paint("  add one with: ", "90", s))
+        out.push(paint("jot add \"buy milk\"", "36", s))
+        out.push("\n")
+    } else {
+        for n in notes {
+            out.push("  ")
+            out.push(render_note_row(n, today, s, true))
+            out.push("\n")
+        }
+    }
+    out.push(paint("  ────────────────────────────────────────────────────────────", "90", s))
+    out.push("\n")
+    out
+}
+
+pub fn render_detail(n: Note, today: str, s: Style) -> str {
+    let out = ""
+    out.push("\n")
+    out.push(paint("  jot", "1;36", s))
+    out.push(paint(" — note #${n.id}", "2", s))
+    out.push("\n")
+    out.push(paint("  ────────────────────────────────────────────────────────────", "90", s))
+    out.push("\n")
+    out.push("  ")
+    out.push(paint("Status:   ", "90", s))
+    if n.done { out.push(paint("done ✔", "1;32", s)) } else { out.push(paint("open", "36", s)) }
+    out.push("\n")
+    out.push("  ")
+    out.push(paint("Priority: ", "90", s))
+    out.push(prio_label(n.priority, s))
+    out.push("\n")
+    out.push("  ")
+    out.push(paint("Due:      ", "90", s))
+    if n.due.is_empty() { out.push(paint("(none)", "90", s)) } else { out.push(render_due(n.due, n.done, today, s)) }
+    out.push("\n")
+    out.push("  ")
+    out.push(paint("Tags:     ", "90", s))
+    if n.tags.len() == 0 { out.push(paint("(none)", "90", s)) } else { out.push(render_tags(n.tags, s)) }
+    out.push("\n")
+    out.push("  ")
+    out.push(paint("Created:  ", "90", s))
+    let created = format_ts(n.created_at)
+    if created.is_empty() { out.push(paint("-", "90", s)) } else { out.push(created) }
+    out.push("\n")
+    out.push("  ")
+    out.push(paint("Updated:  ", "90", s))
+    let updated = format_ts(n.updated_at)
+    if updated.is_empty() { out.push(paint("-", "90", s)) } else { out.push(updated) }
+    out.push("\n")
+    out.push(paint("  ────────────────────────────────────────────────────────────", "90", s))
+    out.push("\n")
+    out.push("  ")
+    out.push(paint(n.text, "1;37", s))
+    out.push("\n")
+    if !n.body.is_empty() {
+        out.push("\n")
+        for line in n.body.lines() {
+            out.push("  ")
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    out.push(paint("  ────────────────────────────────────────────────────────────", "90", s))
+    out.push("\n")
+    out
+}
+
+pub fn render_stats(total: u64, open: u64, done: u64, overdue: u64, high: u64, med: u64, low: u64, s: Style) -> str {
+    let out = ""
+    out.push("\n")
+    out.push(paint("  jot", "1;36", s))
+    out.push(paint(" — stats", "2", s))
+    out.push("\n")
+    out.push(paint("  ────────────────────────────────────────────────────────────", "90", s))
+    out.push("\n")
+    out.push("  ")
+    out.push(paint("Total:    ", "90", s))
+    out.push("$total\n")
+    out.push("  ")
+    out.push(paint("Open:     ", "90", s))
+    out.push(paint("$open", "36", s))
+    out.push("\n")
+    out.push("  ")
+    out.push(paint("Done:     ", "90", s))
+    out.push(paint("$done", "32", s))
+    out.push("\n")
+    out.push("  ")
+    out.push(paint("Overdue:  ", "90", s))
+    if overdue > 0 { out.push(paint("$overdue", "1;31", s)) } else { out.push("$overdue") }
+    out.push("\n")
+    out.push("  ")
+    out.push(paint("Priority: ", "90", s))
+    out.push(paint("$high high", "1;31", s))
+    out.push(paint(" · ", "90", s))
+    out.push(paint("$med med", "33", s))
+    out.push(paint(" · ", "90", s))
+    out.push(paint("$low low", "90", s))
+    out.push("\n")
+    out.push(paint("  ────────────────────────────────────────────────────────────", "90", s))
+    out.push("\n")
+    out
+}
+
+pub fn render_footer(open: u64, done: u64, overdue: u64, s: Style) -> str {
+    let out = "  "
+    out.push(paint("$open open", "36", s))
+    out.push(paint(" · ", "90", s))
+    out.push(paint("$done done", "32", s))
+    if overdue > 0 {
+        out.push(paint(" · ", "90", s))
+        out.push(paint("$overdue overdue", "1;31", s))
+    }
+    out.push("\n\n")
+    out
+}
+
+pub fn render_help(s: Style) -> str {
+    let out = ""
+    out.push("\n")
+    out.push(paint("  jot", "1;36", s))
+    out.push(paint(" — a fast, friendly CLI todo/notes app", "2", s))
+    out.push("\n\n")
+    out.push(paint("  USAGE:", "1;33", s))
+    out.push("\n")
+    out.push("    jot <command> [options] [args]\n")
+    out.push("    jot --help | --docs\n\n")
+    out.push(paint("  COMMANDS:", "1;33", s))
+    out.push("\n")
+    out.push(cmd_help("add <text...>", "Add a todo/note", s))
+    out.push(opt_help("--note <text>", "Add a body/details note", s))
+    out.push(opt_help("--prio <low|med|high>", "Set priority (default: med)", s))
+    out.push(opt_help("--tag <tag>", "Add a tag (repeatable)", s))
+    out.push(opt_help("--due <YYYY-MM-DD>", "Set due date", s))
+    out.push("\n")
+    out.push(cmd_help("ls", "List todos (default: open)", s))
+    out.push(opt_help("--all / --open / --done", "Filter by status", s))
+    out.push(opt_help("--tag <tag>", "Filter by tag", s))
+    out.push(opt_help("--prio <low|med|high>", "Filter by priority", s))
+    out.push(opt_help("--overdue", "Show overdue items", s))
+    out.push(opt_help("--due-before <date>", "Due on/before date", s))
+    out.push(opt_help("--due-after <date>", "Due on/after date", s))
+    out.push(opt_help("--sort <field>", "id | prio | due | created | text", s))
+    out.push(opt_help("--desc", "Reverse sort", s))
+    out.push(opt_help("--limit <n>", "Limit results", s))
+    out.push(opt_help("--json", "Output as JSON", s))
+    out.push("\n")
+    out.push(cmd_help("show <id>", "Show full details for an item", s))
+    out.push(cmd_help("search <query>", "Search title/body/tags", s))
+    out.push("\n")
+    out.push(cmd_help("done <id...>", "Mark item(s) done", s))
+    out.push(cmd_help("undo <id...>", "Mark item(s) not done", s))
+    out.push("\n")
+    out.push(cmd_help("edit <id> <text...>", "Edit an item's title", s))
+    out.push(opt_help("--note <text>", "Set/replace body note", s))
+    out.push(opt_help("--prio <low|med|high>", "Set priority", s))
+    out.push(opt_help("--tag <tag>", "Replace tags (repeatable)", s))
+    out.push(opt_help("--due <YYYY-MM-DD|none>", "Set/clear due date", s))
+    out.push(opt_help("--clear-note/--clear-tags", "Clear note or tags", s))
+    out.push("\n")
+    out.push(cmd_help("note <id> <text...>", "Set body note (--append to add)", s))
+    out.push(cmd_help("tag <id> <tag...>", "Add tag(s) to an item", s))
+    out.push(cmd_help("untag <id> <tag...>", "Remove tag(s) from an item", s))
+    out.push(cmd_help("prio <id> <low|med|high>", "Set priority", s))
+    out.push(cmd_help("due <id> <YYYY-MM-DD|none>", "Set or clear due date", s))
+    out.push("\n")
+    out.push(cmd_help("rm <id...> --yes", "Remove item(s)", s))
+    out.push(cmd_help("clear --done", "Remove all completed items", s))
+    out.push(cmd_help("clear --all --yes", "Remove everything", s))
+    out.push("\n")
+    out.push(cmd_help("stats", "Show summary counts", s))
+    out.push(cmd_help("export [--json]", "Export notes as JSON", s))
+    out.push(cmd_help("import <file> [--merge]", "Import notes from JSON", s))
+    out.push("\n")
+    out.push(cmd_help("help, docs", "Show this command reference", s))
+    out.push(cmd_help("version", "Show version", s))
+    out.push("\n")
+    out.push(paint("  GLOBAL OPTIONS:", "1;33", s))
+    out.push("\n")
+    out.push(opt_help("--store <path>", "Use a custom notes file (or $$JOT_STORE)", s))
+    out.push(opt_help("--no-color", "Disable color (also honors $$NO_COLOR)", s))
+    out.push(opt_help("--json", "JSON output (where supported)", s))
+    out.push(opt_help("--quiet", "Less output", s))
+    out.push(opt_help("-h, --help, --docs", "Show this help", s))
+    out.push("\n")
+    out.push(paint("  EXAMPLES:", "1;33", s))
+    out.push("\n")
+    out.push(paint("    jot add \"ship it\" --prio high --tag work --due 2026-12-31\n", "90", s))
+    out.push(paint("    jot ls --overdue\n", "90", s))
+    out.push(paint("    jot done 1\n", "90", s))
+    out.push(paint("    jot search milk\n", "90", s))
+    out.push("\n")
+    out
+}
+
+pub fn cmd_help(name: str, desc: str, s: Style) -> str {
+    let out = "    "
+    out.push(paint(pad_right(name, 28), "1;36", s))
+    out.push(desc)
+    out.push("\n")
+    out
+}
+
+pub fn opt_help(name: str, desc: str, s: Style) -> str {
+    let out = "      "
+    out.push(paint(pad_right(name, 26), "36", s))
+    out.push(paint(desc, "90", s))
+    out.push("\n")
+    out
+}
+
+pub fn render_error(msg: str, s: Style) -> str {
+    let out = paint("error:", "1;31", s)
+    out.push(" ")
+    out.push(msg)
+    out.push("\n")
+    out
+}
+
+pub fn render_ok(msg: str, s: Style) -> str {
+    let out = paint("ok:", "1;32", s)
+    out.push(" ")
+    out.push(msg)
+    out.push("\n")
+    out
+}

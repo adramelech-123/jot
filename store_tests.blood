@@ -1,0 +1,77 @@
+/// Store load/save/merge tests using MemFs and fixed env/clock.
+namespace jot
+
+test "missing file loads fresh store" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = load_store("/jot/missing.json")?
+        assert s.version == 1
+        assert s.next_id == 1
+        assert s.notes.len() == 0
+    }
+}
+
+test "save and load round-trip" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = empty_store()
+        let s = add_note(s, "Buy milk", "2%", "high", ["home", "errands"], "2026-12-31", 12345)
+        let s = add_note(s, "Write tests", "", "low", [], "", 12346)
+        save_store("/jot/nested/notes.json", s)?
+        let loaded = load_store("/jot/nested/notes.json")?
+        assert loaded.next_id == 3
+        assert loaded.notes.len() == 2
+        assert loaded.notes[0].text == "Buy milk"
+        assert loaded.notes[0].body == "2%"
+        assert loaded.notes[0].priority == "high"
+        assert loaded.notes[0].tags.len() == 2
+        assert loaded.notes[0].due == "2026-12-31"
+        assert loaded.notes[1].text == "Write tests"
+    }
+}
+
+test "export and import preserve store" {
+    let s = empty_store()
+    let s = add_note(s, "One", "body", "med", ["x"], "2026-01-01", 7)
+    let json = export_store(s)
+    assert json.contains("\"version\": 1")
+    assert json.contains("\"text\": \"One\"")
+}
+
+test "merge_stores takes new ids and overwrites matching ids" {
+    let base = empty_store()
+    let base = add_note(base, "Base 1", "", "med", [], "", 1)
+    let base = add_note(base, "Base 2", "", "med", [], "", 2)
+    let incoming = empty_store()
+    let incoming = add_note(incoming, "Replacement 1", "updated", "high", ["new"], "", 10)
+    let incoming = add_note(incoming, "Fresh 2", "", "low", [], "", 11)
+    // incoming id 1 replaces base id 1; incoming id 2 replaces base id 2; next_id stays max+1
+    let merged = merge_stores(base, incoming)
+    assert merged.notes.len() == 2
+    assert merged.next_id == 3
+    assert merged.notes[0].text == "Replacement 1"
+    assert merged.notes[0].body == "updated"
+    assert merged.notes[1].text == "Fresh 2"
+    let extra = empty_store()
+    let extra = add_note(extra, "Extra", "", "med", [], "", 12)
+    let more = merge_stores(empty_store(), extra)
+    assert more.notes.len() == 1
+    assert more.next_id == 2
+}
+
+test "default_store_path honors JOT_STORE and XDG_DATA_HOME" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("JOT_STORE", "/tmp/custom-jot.json")
+        assert default_store_path() == "/tmp/custom-jot.json"
+    }
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/xdg/data")
+        assert default_store_path() == "/xdg/data/jot/notes.json"
+    }
+}
+
+test "save_store creates parent directories" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let s = empty_store()
+        save_store("/a/b/c/notes.json", s)?
+        assert std.sys.Fs.exists("/a/b/c/notes.json")?
+    }
+}

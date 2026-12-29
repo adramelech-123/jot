@@ -1,0 +1,793 @@
+/// jot - a fast, friendly CLI todo/notes app.
+namespace jot
+
+pub fn version() -> str { "0.1.0" }
+
+struct Args {
+    cmd: str
+    pos: Vec<str>
+    flags: Vec<str>
+    values: Map<str, str>
+    store_path: str
+    json: bool
+    no_color: bool
+    quiet: bool
+    yes: bool
+}
+
+pub fn parse_args(argv: Vec<str>) -> Args {
+    let cmd = ""
+    let pos: Vec<str> = []
+    let flags: Vec<str> = []
+    let values = Map.new()
+    let store_path = ""
+    let json = false
+    let no_color = false
+    let quiet = false
+    let yes = false
+
+    let i: u64 = 0
+    let cmd_set = false
+    // skip argv[0] program name if present (blood run passes args after --)
+    while i < argv.len() {
+        let a = argv[i]
+        if !cmd_set && !a.starts_with("-") {
+            cmd = a.clone()
+            cmd_set = true
+            i = i + 1
+            continue
+        }
+        if a == "--help" || a == "-h" || a == "--docs" {
+            if !cmd_set {
+                cmd = "help"
+                cmd_set = true
+            } else {
+                flags.push("help")
+            }
+        } else if a == "--version" || a == "-V" {
+            if !cmd_set {
+                cmd = "version"
+                cmd_set = true
+            } else {
+                flags.push("version")
+            }
+        } else if a == "--json" {
+            json = true
+        } else if a == "--no-color" {
+            no_color = true
+        } else if a == "--quiet" || a == "-q" {
+            quiet = true
+        } else if a == "--yes" || a == "-y" {
+            yes = true
+        } else if a == "--all" {
+            flags.push("all")
+        } else if a == "--done" {
+            flags.push("done")
+        } else if a == "--open" {
+            flags.push("open")
+        } else if a == "--overdue" {
+            flags.push("overdue")
+        } else if a == "--desc" {
+            flags.push("desc")
+        } else if a == "--merge" {
+            flags.push("merge")
+        } else if a == "--append" {
+            flags.push("append")
+        } else if a == "--clear-note" {
+            flags.push("clear-note")
+        } else if a == "--clear-due" {
+            flags.push("clear-due")
+        } else if a == "--clear-tags" {
+            flags.push("clear-tags")
+        } else if a == "--store" {
+            if i + 1 < argv.len() {
+                i = i + 1
+                store_path = argv[i].clone()
+            }
+        } else if a == "--note" {
+            if i + 1 < argv.len() {
+                i = i + 1
+                values.insert("note", argv[i].clone())
+            }
+        } else if a == "--prio" || a == "--priority" {
+            if i + 1 < argv.len() {
+                i = i + 1
+                values.insert("prio", argv[i].clone())
+            }
+        } else if a == "--tag" {
+            if i + 1 < argv.len() {
+                i = i + 1
+                push_multi(mut values, "tag", argv[i].clone())
+            }
+        } else if a == "--due" {
+            if i + 1 < argv.len() {
+                i = i + 1
+                values.insert("due", argv[i].clone())
+            }
+        } else if a == "--sort" {
+            if i + 1 < argv.len() {
+                i = i + 1
+                values.insert("sort", argv[i].clone())
+            }
+        } else if a == "--limit" {
+            if i + 1 < argv.len() {
+                i = i + 1
+                values.insert("limit", argv[i].clone())
+            }
+        } else if a == "--due-before" {
+            if i + 1 < argv.len() {
+                i = i + 1
+                values.insert("due-before", argv[i].clone())
+            }
+        } else if a == "--due-after" {
+            if i + 1 < argv.len() {
+                i = i + 1
+                values.insert("due-after", argv[i].clone())
+            }
+        } else if a.starts_with("--") {
+            // unknown long flag: treat as flag
+            let name = a[2..a.len()]
+            flags.push(name.clone())
+        } else if a.starts_with("-") && a.len() > 1 {
+            flags.push(a[1..a.len()].clone())
+        } else {
+            pos.push(a.clone())
+        }
+        i = i + 1
+    }
+
+    Args {
+        cmd: cmd
+        pos: pos
+        flags: flags
+        values: values
+        store_path: store_path
+        json: json
+        no_color: no_color
+        quiet: quiet
+        yes: yes
+    }
+}
+
+pub fn push_multi(mut values: Map<str, str>, key: str, val: str) {
+    // store multiple values as \x1f-separated
+    let existing = values.lookup(key)
+    if existing is .Some(v) {
+        values.insert_str_view(key, "$v\x1f$val")
+    } else {
+        values.insert_str_view(key, val.clone())
+    }
+}
+
+pub fn get_multi(values: Map<str, str>, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let v = values.lookup(key)
+    if v is .Some(s) {
+        for part in s.split("\x1f") {
+            if !part.is_empty() { out.push(part.clone()) }
+        }
+    }
+    out
+}
+
+pub fn has_flag(args: Args, name: str) -> bool {
+    for f in args.flags {
+        if f == name { return true }
+    }
+    false
+}
+
+pub fn get_value(args: Args, key: str) -> str {
+    let v = args.values.lookup(key)
+    if v is .Some(s) { s } else { "" }
+}
+
+pub fn has_value(args: Args, key: str) -> bool {
+    let v = args.values.lookup(key)
+    v is .Some(_)
+}
+
+pub fn join_from(parts: Vec<str>, start: u64) -> str {
+    let out = ""
+    let i = start
+    while i < parts.len() {
+        if i > start { out.push(" ") }
+        out.push(parts[i])
+        i = i + 1
+    }
+    out
+}
+
+pub fn resolve_store_path(args: Args) -> str needs { std.sys.Env } {
+    if !args.store_path.is_empty() { return args.store_path.clone() }
+    default_store_path()
+}
+
+pub fn make_style(args: Args) -> Style needs { std.sys.Env } {
+    if args.no_color { return style_off() }
+    let no = std.sys.Env.var("NO_COLOR")
+    if no is .Some(v) { if !v.is_empty() { return style_off() } }
+    style_on()
+}
+
+pub fn now() -> i64 needs { std.sys.Clock } {
+    now_secs()
+}
+
+pub fn today_str() -> str needs { std.sys.Clock } {
+    today()
+}
+
+pub fn cmd_add(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    let text = join_from(args.pos, 0)
+    if text.is_empty() {
+        std.sys.Stdio.write_out(render_error("missing todo text. Usage: jot add \"buy milk\"", s_style))?
+        return 2
+    }
+    let prio = normalize_priority(get_value(args, "prio"))
+    if !is_valid_priority(prio) {
+        std.sys.Stdio.write_out(render_error("invalid priority '$prio' (use low, med, high)", s_style))?
+        return 2
+    }
+    let due = get_value(args, "due")
+    if !due.is_empty() && !is_valid_date(due) {
+        std.sys.Stdio.write_out(render_error("invalid due date '$due' (use YYYY-MM-DD)", s_style))?
+        return 2
+    }
+    let tags = get_multi(args.values, "tag")
+    let note = get_value(args, "note")
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let id = store.next_id
+    store = add_note(move store, text, note, prio, tags, due, now())
+    save_store(path, store)?
+    if !args.quiet {
+        std.sys.Stdio.write_out(render_ok("added #$id: ${args.pos[0]}", s_style))?
+    }
+    0
+}
+
+pub fn cmd_ls(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let today_s = today_str()
+    let show_all = has_flag(args, "all")
+    let show_done = has_flag(args, "done")
+    let show_open = has_flag(args, "open")
+    let show_overdue = has_flag(args, "overdue")
+    let tag_filter = get_value(args, "tag")
+    let prio_filter = get_value(args, "prio")
+    let due_before = get_value(args, "due-before")
+    let due_after = get_value(args, "due-after")
+    let sort_by = get_value(args, "sort")
+    if sort_by.is_empty() { sort_by = "id" }
+    let desc = has_flag(args, "desc")
+    let limit_s = get_value(args, "limit")
+
+    let notes: Vec<Note> = []
+    for n in store.notes {
+        let keep = true
+        if !show_all {
+            if show_done { if !n.done { keep = false } }
+            else if show_open { if n.done { keep = false } }
+            else { if n.done { keep = false } }
+        } else {
+            if show_done && !n.done { keep = false }
+            if show_open && n.done { keep = false }
+        }
+        if keep && show_overdue {
+            if !is_overdue(n, today_s) { keep = false }
+        }
+        if keep && !tag_filter.is_empty() {
+            if !has_tag(n.tags, tag_filter) { keep = false }
+        }
+        if keep && !prio_filter.is_empty() {
+            if n.priority != normalize_priority(prio_filter) { keep = false }
+        }
+        if keep && !due_before.is_empty() {
+            if n.due.is_empty() || n.due > due_before { keep = false }
+        }
+        if keep && !due_after.is_empty() {
+            if n.due.is_empty() || n.due < due_after { keep = false }
+        }
+        if keep { notes.push(clone_note(n)) }
+    }
+
+    notes = sort_notes(move notes, sort_by, desc)
+
+    if !limit_s.is_empty() {
+        let lim = try { std.num.parse_u64(limit_s)? } catch { std.Malformed {} => 0, std.Overflow {} => 0 }
+        if lim > 0 && notes.len() > lim {
+            let limited: Vec<Note> = []
+            let i: u64 = 0
+            while i < lim && i < notes.len() {
+                limited.push(clone_note(notes[i]))
+                i = i + 1
+            }
+            notes = limited
+        }
+    }
+
+    if args.json {
+        std.sys.Stdio.write_out(std.json.encode_pretty(notes))?
+        std.sys.Stdio.write_out("\n")?
+        return 0
+    }
+
+    let title = if show_all { "all todos" } else if show_done { "done todos" } else if show_overdue { "overdue todos" } else { "open todos" }
+    let open_count: u64 = 0
+    let done_count: u64 = 0
+    let overdue_count: u64 = 0
+    for n in store.notes {
+        if n.done { done_count = done_count + 1 } else { open_count = open_count + 1 }
+        if is_overdue(n, today_s) { overdue_count = overdue_count + 1 }
+    }
+    std.sys.Stdio.write_out(render_list(notes, today_s, s_style, title))?
+    std.sys.Stdio.write_out(render_footer(open_count, done_count, overdue_count, s_style))?
+    0
+}
+
+pub fn parse_ids(args: Args) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in args.pos {
+        let n = try { std.num.parse_u64(p)? } catch { std.Malformed {} => 0, std.Overflow {} => 0 }
+        if n > 0 { out.push(n) }
+    }
+    out
+}
+
+pub fn cmd_show(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    if args.pos.len() == 0 {
+        std.sys.Stdio.write_out(render_error("missing id. Usage: jot show <id>", s_style))?
+        return 2
+    }
+    let id = try { std.num.parse_u64(args.pos[0])? } catch { std.Malformed {} => 0, std.Overflow {} => 0 }
+    if id == 0 {
+        std.sys.Stdio.write_out(render_error("invalid id '${args.pos[0]}'", s_style))?
+        return 2
+    }
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let note = try { find_note(store.notes, id)? } catch { NotFound {} => Note {
+        id: 0, text: "", body: "", done: false, priority: "", tags: [], due: "", created_at: 0, updated_at: 0, done_at: 0
+    } }
+    if note.id == 0 {
+        std.sys.Stdio.write_out(render_error("no note with id #$id", s_style))?
+        return 1
+    }
+    if args.json {
+        std.sys.Stdio.write_out(std.json.encode_pretty(note))?
+        std.sys.Stdio.write_out("\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out(render_detail(note, today_str(), s_style))?
+    0
+}
+
+pub fn cmd_done(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    let ids = parse_ids(args)
+    if ids.len() == 0 {
+        std.sys.Stdio.write_out(render_error("missing id(s). Usage: jot done <id...>", s_style))?
+        return 2
+    }
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let t = now()
+    for id in ids {
+        let found = try { mark_done(move store, id, t)? } catch { NotFound {} => Store { version: 0, next_id: 0, notes: [] } }
+        if found.version == 0 {
+            std.sys.Stdio.write_out(render_error("no note with id #$id", s_style))?
+            return 1
+        }
+        store = found
+        if !args.quiet { std.sys.Stdio.write_out(render_ok("done #$id", s_style))? }
+    }
+    save_store(path, store)?
+    0
+}
+
+pub fn cmd_undo(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    let ids = parse_ids(args)
+    if ids.len() == 0 {
+        std.sys.Stdio.write_out(render_error("missing id(s). Usage: jot undo <id...>", s_style))?
+        return 2
+    }
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let t = now()
+    for id in ids {
+        let found = try { mark_undone(move store, id, t)? } catch { NotFound {} => Store { version: 0, next_id: 0, notes: [] } }
+        if found.version == 0 {
+            std.sys.Stdio.write_out(render_error("no note with id #$id", s_style))?
+            return 1
+        }
+        store = found
+        if !args.quiet { std.sys.Stdio.write_out(render_ok("reopened #$id", s_style))? }
+    }
+    save_store(path, store)?
+    0
+}
+
+pub fn cmd_rm(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    let ids = parse_ids(args)
+    if ids.len() == 0 {
+        std.sys.Stdio.write_out(render_error("missing id(s). Usage: jot rm <id...> --yes", s_style))?
+        return 2
+    }
+    if !args.yes {
+        std.sys.Stdio.write_out(render_error("refusing to remove without --yes (safety). Re-run with: jot rm <id...> --yes", s_style))?
+        return 2
+    }
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    for id in ids {
+        let found = try { remove_note(move store, id)? } catch { NotFound {} => Store { version: 0, next_id: 0, notes: [] } }
+        if found.version == 0 {
+            std.sys.Stdio.write_out(render_error("no note with id #$id", s_style))?
+            return 1
+        }
+        store = found
+        if !args.quiet { std.sys.Stdio.write_out(render_ok("removed #$id", s_style))? }
+    }
+    save_store(path, store)?
+    0
+}
+
+pub fn cmd_edit(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    if args.pos.len() == 0 {
+        std.sys.Stdio.write_out(render_error("missing id. Usage: jot edit <id> <text...> [--note ..] [--prio ..] [--tag ..] [--due ..]", s_style))?
+        return 2
+    }
+    let id = try { std.num.parse_u64(args.pos[0])? } catch { std.Malformed {} => 0, std.Overflow {} => 0 }
+    if id == 0 {
+        std.sys.Stdio.write_out(render_error("invalid id '${args.pos[0]}'", s_style))?
+        return 2
+    }
+    let text = join_from(args.pos, 1)
+    let set_note = has_value(args, "note") || has_flag(args, "clear-note")
+    let set_prio = has_value(args, "prio")
+    let set_tags = has_flag(args, "clear-tags") || has_value(args, "tag")
+    let set_due = has_value(args, "due") || has_flag(args, "clear-due")
+    let note = if has_flag(args, "clear-note") { "" } else { get_value(args, "note") }
+    let prio = if set_prio { normalize_priority(get_value(args, "prio")) } else { "" }
+    if set_prio && !is_valid_priority(prio) {
+        std.sys.Stdio.write_out(render_error("invalid priority '$prio' (use low, med, high)", s_style))?
+        return 2
+    }
+    let tags: Vec<str> = []
+    if has_flag(args, "clear-tags") {
+        tags = []
+    } else {
+        tags = get_multi(args.values, "tag")
+    }
+    let due = if has_flag(args, "clear-due") { "" } else {
+        let d = get_value(args, "due")
+        if d == "none" { "" } else { d }
+    }
+    if !due.is_empty() && !is_valid_date(due) {
+        std.sys.Stdio.write_out(render_error("invalid due date '$due' (use YYYY-MM-DD or none)", s_style))?
+        return 2
+    }
+
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let found = try { edit_note(move store, id, text, note, prio, tags, due, now(), set_note, set_prio, set_tags, set_due)? } catch { NotFound {} => Store { version: 0, next_id: 0, notes: [] } }
+    if found.version == 0 {
+        std.sys.Stdio.write_out(render_error("no note with id #$id", s_style))?
+        return 1
+    }
+    store = found
+    save_store(path, store)?
+    if !args.quiet { std.sys.Stdio.write_out(render_ok("updated #$id", s_style))? }
+    0
+}
+
+pub fn cmd_note(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    if args.pos.len() < 2 {
+        std.sys.Stdio.write_out(render_error("missing args. Usage: jot note <id> <text...> [--append]", s_style))?
+        return 2
+    }
+    let id = try { std.num.parse_u64(args.pos[0])? } catch { std.Malformed {} => 0, std.Overflow {} => 0 }
+    if id == 0 {
+        std.sys.Stdio.write_out(render_error("invalid id '${args.pos[0]}'", s_style))?
+        return 2
+    }
+    let body = join_from(args.pos, 1)
+    let append = has_flag(args, "append")
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let found = try { set_body(move store, id, body, append, now())? } catch { NotFound {} => Store { version: 0, next_id: 0, notes: [] } }
+    if found.version == 0 {
+        std.sys.Stdio.write_out(render_error("no note with id #$id", s_style))?
+        return 1
+    }
+    store = found
+    save_store(path, store)?
+    if !args.quiet { std.sys.Stdio.write_out(render_ok("note updated for #$id", s_style))? }
+    0
+}
+
+pub fn cmd_tag(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    if args.pos.len() < 2 {
+        std.sys.Stdio.write_out(render_error("missing args. Usage: jot tag <id> <tag...>", s_style))?
+        return 2
+    }
+    let id = try { std.num.parse_u64(args.pos[0])? } catch { std.Malformed {} => 0, std.Overflow {} => 0 }
+    if id == 0 {
+        std.sys.Stdio.write_out(render_error("invalid id '${args.pos[0]}'", s_style))?
+        return 2
+    }
+    let tags: Vec<str> = []
+    let i: u64 = 1
+    while i < args.pos.len() {
+        tags.push(args.pos[i].clone())
+        i = i + 1
+    }
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let found = try { add_tags_to_note(move store, id, tags, now())? } catch { NotFound {} => Store { version: 0, next_id: 0, notes: [] } }
+    if found.version == 0 {
+        std.sys.Stdio.write_out(render_error("no note with id #$id", s_style))?
+        return 1
+    }
+    store = found
+    save_store(path, store)?
+    if !args.quiet { std.sys.Stdio.write_out(render_ok("tags updated for #$id", s_style))? }
+    0
+}
+
+pub fn cmd_untag(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    if args.pos.len() < 2 {
+        std.sys.Stdio.write_out(render_error("missing args. Usage: jot untag <id> <tag...>", s_style))?
+        return 2
+    }
+    let id = try { std.num.parse_u64(args.pos[0])? } catch { std.Malformed {} => 0, std.Overflow {} => 0 }
+    if id == 0 {
+        std.sys.Stdio.write_out(render_error("invalid id '${args.pos[0]}'", s_style))?
+        return 2
+    }
+    let tags: Vec<str> = []
+    let i: u64 = 1
+    while i < args.pos.len() {
+        tags.push(args.pos[i].clone())
+        i = i + 1
+    }
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let found = try { remove_tags_from_note(move store, id, tags, now())? } catch { NotFound {} => Store { version: 0, next_id: 0, notes: [] } }
+    if found.version == 0 {
+        std.sys.Stdio.write_out(render_error("no note with id #$id", s_style))?
+        return 1
+    }
+    store = found
+    save_store(path, store)?
+    if !args.quiet { std.sys.Stdio.write_out(render_ok("tags removed from #$id", s_style))? }
+    0
+}
+
+pub fn cmd_prio(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    if args.pos.len() < 2 {
+        std.sys.Stdio.write_out(render_error("missing args. Usage: jot prio <id> <low|med|high>", s_style))?
+        return 2
+    }
+    let id = try { std.num.parse_u64(args.pos[0])? } catch { std.Malformed {} => 0, std.Overflow {} => 0 }
+    if id == 0 {
+        std.sys.Stdio.write_out(render_error("invalid id '${args.pos[0]}'", s_style))?
+        return 2
+    }
+    let prio = normalize_priority(args.pos[1])
+    if !is_valid_priority(prio) {
+        std.sys.Stdio.write_out(render_error("invalid priority '${args.pos[1]}' (use low, med, high)", s_style))?
+        return 2
+    }
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let found = try { set_priority(move store, id, prio, now())? } catch { NotFound {} => Store { version: 0, next_id: 0, notes: [] } }
+    if found.version == 0 {
+        std.sys.Stdio.write_out(render_error("no note with id #$id", s_style))?
+        return 1
+    }
+    store = found
+    save_store(path, store)?
+    if !args.quiet { std.sys.Stdio.write_out(render_ok("priority set for #$id", s_style))? }
+    0
+}
+
+pub fn cmd_due(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    if args.pos.len() < 2 {
+        std.sys.Stdio.write_out(render_error("missing args. Usage: jot due <id> <YYYY-MM-DD|none>", s_style))?
+        return 2
+    }
+    let id = try { std.num.parse_u64(args.pos[0])? } catch { std.Malformed {} => 0, std.Overflow {} => 0 }
+    if id == 0 {
+        std.sys.Stdio.write_out(render_error("invalid id '${args.pos[0]}'", s_style))?
+        return 2
+    }
+    let due = if args.pos[1] == "none" || args.pos[1] == "clear" { "" } else { args.pos[1].clone() }
+    if !due.is_empty() && !is_valid_date(due) {
+        std.sys.Stdio.write_out(render_error("invalid due date '$due' (use YYYY-MM-DD or none)", s_style))?
+        return 2
+    }
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let found = try { set_due(move store, id, due, now())? } catch { NotFound {} => Store { version: 0, next_id: 0, notes: [] } }
+    if found.version == 0 {
+        std.sys.Stdio.write_out(render_error("no note with id #$id", s_style))?
+        return 1
+    }
+    store = found
+    save_store(path, store)?
+    if !args.quiet { std.sys.Stdio.write_out(render_ok("due date updated for #$id", s_style))? }
+    0
+}
+
+pub fn cmd_search(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    let q = join_from(args.pos, 0)
+    if q.is_empty() {
+        std.sys.Stdio.write_out(render_error("missing query. Usage: jot search <query>", s_style))?
+        return 2
+    }
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let today_s = today_str()
+    let notes: Vec<Note> = []
+    for n in store.notes {
+        if matches_query(n, q) { notes.push(clone_note(n)) }
+    }
+    notes = sort_notes(move notes, "id", false)
+    if args.json {
+        std.sys.Stdio.write_out(std.json.encode_pretty(notes))?
+        std.sys.Stdio.write_out("\n")?
+        return 0
+    }
+    let title = "search: $q"
+    std.sys.Stdio.write_out(render_list(notes, today_s, s_style, title))?
+    0
+}
+
+pub fn cmd_clear(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    if has_flag(args, "all") {
+        if !args.yes {
+            std.sys.Stdio.write_out(render_error("refusing to clear all without --yes. Re-run with: jot clear --all --yes", s_style))?
+            return 2
+        }
+        store = clear_all()
+        save_store(path, store)?
+        if !args.quiet { std.sys.Stdio.write_out(render_ok("cleared all notes", s_style))? }
+        return 0
+    }
+    // default: clear done
+    let before = store.notes.len()
+    store = clear_done(move store)
+    let removed = before - store.notes.len()
+    save_store(path, store)?
+    if !args.quiet { std.sys.Stdio.write_out(render_ok("removed $removed done item(s)", s_style))? }
+    0
+}
+
+pub fn cmd_stats(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    let today_s = today_str()
+    let total: u64 = 0
+    let open: u64 = 0
+    let done: u64 = 0
+    let overdue: u64 = 0
+    let high: u64 = 0
+    let med: u64 = 0
+    let low: u64 = 0
+    for n in store.notes {
+        total = total + 1
+        if n.done { done = done + 1 } else { open = open + 1 }
+        if is_overdue(n, today_s) { overdue = overdue + 1 }
+        if n.priority == "high" { high = high + 1 }
+        else if n.priority == "low" { low = low + 1 }
+        else { med = med + 1 }
+    }
+    if args.json {
+        let obj = "{\"total\":$total,\"open\":$open,\"done\":$done,\"overdue\":$overdue,\"high\":$high,\"med\":$med,\"low\":$low}"
+        std.sys.Stdio.write_out(obj)?
+        std.sys.Stdio.write_out("\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out(render_stats(total, open, done, overdue, high, med, low, s_style))?
+    0
+}
+
+pub fn cmd_export(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    std.sys.Stdio.write_out(export_store(store))?
+    std.sys.Stdio.write_out("\n")?
+    0
+}
+
+pub fn cmd_import(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    if args.pos.len() == 0 {
+        std.sys.Stdio.write_out(render_error("missing file. Usage: jot import <file> [--merge]", s_style))?
+        return 2
+    }
+    let file = args.pos[0].clone()
+    let incoming = import_store(file)?
+    let path = resolve_store_path(args)
+    let store = load_store(path)?
+    if has_flag(args, "merge") {
+        store = merge_stores(move store, move incoming)
+    } else {
+        store = incoming
+    }
+    save_store(path, store)?
+    if !args.quiet { std.sys.Stdio.write_out(render_ok("imported notes from $file", s_style))? }
+    0
+}
+
+pub fn dispatch(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let s_style = make_style(args)
+    let cmd = args.cmd
+    if cmd.is_empty() || cmd == "help" || cmd == "docs" || has_flag(args, "help") {
+        std.sys.Stdio.write_out(render_help(s_style))?
+        return 0
+    }
+    if cmd == "version" || cmd == "--version" {
+        std.sys.Stdio.write_out("jot ${version()}\n")?
+        return 0
+    }
+    if cmd == "add" { return cmd_add(args)? }
+    if cmd == "ls" || cmd == "list" { return cmd_ls(args)? }
+    if cmd == "show" { return cmd_show(args)? }
+    if cmd == "done" || cmd == "do" { return cmd_done(args)? }
+    if cmd == "undo" || cmd == "reopen" { return cmd_undo(args)? }
+    if cmd == "rm" || cmd == "remove" || cmd == "delete" { return cmd_rm(args)? }
+    if cmd == "edit" || cmd == "update" { return cmd_edit(args)? }
+    if cmd == "note" { return cmd_note(args)? }
+    if cmd == "tag" { return cmd_tag(args)? }
+    if cmd == "untag" { return cmd_untag(args)? }
+    if cmd == "prio" || cmd == "priority" { return cmd_prio(args)? }
+    if cmd == "due" { return cmd_due(args)? }
+    if cmd == "search" || cmd == "find" { return cmd_search(args)? }
+    if cmd == "clear" { return cmd_clear(args)? }
+    if cmd == "stats" { return cmd_stats(args)? }
+    if cmd == "export" { return cmd_export(args)? }
+    if cmd == "import" { return cmd_import(args)? }
+    std.sys.Stdio.write_out(render_error("unknown command '$cmd'. Run: jot --help", s_style))?
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let argv = std.os.args()
+    let args = parse_args(argv)
+    let s_style = make_style(args)
+    let rc = try { dispatch(args)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln(render_error("I/O error (check store path/permissions)", s_style))
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln(render_error("notes file or input is not valid UTF-8", s_style))
+            1
+        },
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln(render_error("notes file is corrupt/invalid JSON (fix or remove it, or use --store)", s_style))
+            1
+        },
+    }
+    rc
+}

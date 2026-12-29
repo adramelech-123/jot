@@ -1,0 +1,208 @@
+/// Pure model, time, and rendering tests.
+namespace jot
+
+test "empty store starts at id 1" {
+    let s = empty_store()
+    assert s.version == 1
+    assert s.next_id == 1
+    assert s.notes.len() == 0
+}
+
+test "add_note assigns monotonic ids and timestamps" {
+    let s = empty_store()
+    s = add_note(s, "Buy milk", "2%", "med", ["home"], "2026-12-20", 1000)
+    s = add_note(s, "Ship app", "", "high", ["work", "home"], "", 2000)
+    assert s.next_id == 3
+    assert s.notes.len() == 2
+    assert s.notes[0].id == 1
+    assert s.notes[0].text == "Buy milk"
+    assert s.notes[0].body == "2%"
+    assert s.notes[0].priority == "med"
+    assert s.notes[0].tags.len() == 1
+    assert s.notes[0].due == "2026-12-20"
+    assert s.notes[0].created_at == 1000
+    assert !s.notes[0].done
+    assert s.notes[1].id == 2
+    assert s.notes[1].priority == "high"
+    assert s.notes[1].tags.len() == 2
+}
+
+test "mark_done and mark_undone manage done_at" {
+    let s = empty_store()
+    s = add_note(s, "task", "", "med", [], "", 100)
+    s = mark_done(s, 1, 500)?
+    assert s.notes[0].done
+    assert s.notes[0].done_at == 500
+    s = mark_done(s, 1, 900)?
+    assert s.notes[0].done_at == 500
+    s = mark_undone(s, 1, 1000)?
+    assert !s.notes[0].done
+    assert s.notes[0].done_at == 0
+}
+
+test "remove_note keeps other items" {
+    let s = empty_store()
+    s = add_note(s, "one", "", "med", [], "", 1)
+    s = add_note(s, "two", "", "med", [], "", 2)
+    s = add_note(s, "three", "", "med", [], "", 3)
+    s = remove_note(s, 2)?
+    assert s.notes.len() == 2
+    assert s.notes[0].text == "one"
+    assert s.notes[1].text == "three"
+    assert s.next_id == 4
+}
+
+test "edit_note updates only selected fields" {
+    let s = empty_store()
+    s = add_note(s, "old", "body", "med", ["a"], "2026-12-20", 1)
+    s = edit_note(s, 1, "new", "", "", [], "", 10, false, false, false, false)?
+    assert s.notes[0].text == "new"
+    assert s.notes[0].body == "body"
+    assert s.notes[0].priority == "med"
+    assert s.notes[0].tags.len() == 1
+    assert s.notes[0].due == "2026-12-20"
+    assert s.notes[0].updated_at == 10
+    s = edit_note(s, 1, "", "replaced", "high", ["b", "c"], "2026-12-31", 20, true, true, true, true)?
+    assert s.notes[0].text == "new"
+    assert s.notes[0].body == "replaced"
+    assert s.notes[0].priority == "high"
+    assert s.notes[0].tags.len() == 2
+    assert s.notes[0].due == "2026-12-31"
+}
+
+test "set_body append and replace" {
+    let s = empty_store()
+    s = add_note(s, "t", "first", "med", [], "", 1)
+    s = set_body(s, 1, "second", true, 2)?
+    assert s.notes[0].body == "first\nsecond"
+    s = set_body(s, 1, "only", false, 3)?
+    assert s.notes[0].body == "only"
+}
+
+test "tags add deduplicates and remove deletes" {
+    let s = empty_store()
+    s = add_note(s, "t", "", "med", ["a"], "", 1)
+    s = add_tags_to_note(s, 1, ["a", "b", "b"], 2)?
+    assert s.notes[0].tags.len() == 2
+    assert has_tag(s.notes[0].tags, "b")
+    s = remove_tags_from_note(s, 1, ["a", "missing"], 3)?
+    assert s.notes[0].tags.len() == 1
+    assert !has_tag(s.notes[0].tags, "a")
+}
+
+test "clear_done removes done items only" {
+    let s = empty_store()
+    s = add_note(s, "a", "", "med", [], "", 1)
+    s = add_note(s, "b", "", "med", [], "", 2)
+    s = mark_done(s, 1, 3)?
+    s = clear_done(s)
+    assert s.notes.len() == 1
+    assert s.notes[0].id == 2
+}
+
+test "priority normalization and ranks" {
+    assert normalize_priority("h") == "high"
+    assert normalize_priority("3") == "high"
+    assert normalize_priority("low") == "low"
+    assert normalize_priority("l") == "low"
+    assert normalize_priority("medium") == "med"
+    assert normalize_priority("") == "med"
+    assert normalize_priority("bogus") == "bogus"
+    assert is_valid_priority("high") && is_valid_priority("med") && is_valid_priority("low")
+    assert !is_valid_priority("urgent")
+    assert priority_rank("high") < priority_rank("med")
+    assert priority_rank("med") < priority_rank("low")
+}
+
+test "date validation" {
+    assert is_valid_date("2026-12-27")
+    assert is_valid_date("2024-02-29")
+    assert !is_valid_date("2026-02-29")
+    assert !is_valid_date("2026-13-01")
+    assert !is_valid_date("2026-04-31")
+    assert !is_valid_date("2026-1-1")
+    assert !is_valid_date("not-a-date")
+    assert date_from_secs(0) == "1970-01-01"
+    assert date_from_secs(86400) == "1970-01-02"
+}
+
+test "overdue detection" {
+    let s = empty_store()
+    s = add_note(s, "past", "", "med", [], "2026-12-20", 1)
+    s = add_note(s, "today", "", "med", [], "2026-12-27", 2)
+    s = add_note(s, "future", "", "med", [], "2026-12-31", 3)
+    assert is_overdue(s.notes[0], "2026-12-27")
+    assert !is_overdue(s.notes[1], "2026-12-27")
+    assert !is_overdue(s.notes[2], "2026-12-27")
+    s = mark_done(s, 1, 4)?
+    assert !is_overdue(s.notes[0], "2026-12-27")
+}
+
+test "matches_query searches title, body, tags case-insensitively" {
+    let s = empty_store()
+    s = add_note(s, "Buy Milk", "2% organic", "med", ["groceries"], "", 1)
+    assert matches_query(s.notes[0], "milk")
+    assert matches_query(s.notes[0], "ORGANIC")
+    assert matches_query(s.notes[0], "grocer")
+    assert !matches_query(s.notes[0], "work")
+}
+
+test "sort_notes orders by priority, due, and text" {
+    let s = empty_store()
+    s = add_note(s, "Zebra", "", "low", [], "2026-12-10", 1)
+    s = add_note(s, "Apple", "", "high", [], "2026-12-30", 2)
+    s = add_note(s, "Mango", "", "med", [], "2026-12-20", 3)
+    let by_prio = sort_notes(clone_notes(s.notes), "prio", false)
+    assert by_prio[0].text == "Apple"
+    assert by_prio[1].text == "Mango"
+    assert by_prio[2].text == "Zebra"
+    let by_due = sort_notes(clone_notes(s.notes), "due", false)
+    assert by_due[0].text == "Zebra"
+    assert by_due[1].text == "Mango"
+    assert by_due[2].text == "Apple"
+    let by_text_desc = sort_notes(clone_notes(s.notes), "text", true)
+    assert by_text_desc[0].text == "Zebra"
+    assert by_text_desc[2].text == "Apple"
+}
+
+test "render_help documents all commands and aliases" {
+    let h = render_help(style_off())
+    for token in ["add", "ls", "show", "search", "done", "undo", "edit", "note", "tag", "untag", "prio", "due", "rm", "clear", "stats", "export", "import", "help, docs", "version", "--help", "--docs", "--store", "--no-color"] {
+        assert h.contains(token)
+    }
+    assert !h.contains("\x1b[")
+}
+
+test "render_list and render_detail with colors disabled" {
+    let s = empty_store()
+    s = add_note(s, "Ship it", "details here", "high", ["work"], "2026-01-01", 0)
+    let list = render_list(s.notes, "2026-12-27", style_off(), "open todos")
+    assert list.contains("Ship it")
+    assert list.contains("#work")
+    assert list.contains("[ ]")
+    assert list.contains("!!!")
+    assert list.contains("2026-01-01 !")
+    assert !list.contains("\x1b[")
+    let detail = render_detail(s.notes[0], "2026-12-27", style_off())
+    assert detail.contains("Status:")
+    assert detail.contains("Priority:")
+    assert detail.contains("details here")
+    assert detail.contains("Tags:")
+}
+
+test "render_list with colors enabled emits ANSI escapes" {
+    let s = empty_store()
+    s = add_note(s, "Ship it", "", "high", [], "", 0)
+    let list = render_list(s.notes, "2026-12-27", style_on(), "open todos")
+    assert list.contains("\x1b[1;36m")
+    assert list.contains("\x1b[1;31m")
+    assert list.contains("\x1b[0m")
+}
+
+test "renderer helpers" {
+    assert pad_right("ab", 5) == "ab   "
+    assert pad_left("ab", 5) == "   ab"
+    assert truncate("hello world", 8) == "hello..."
+    assert prio_badge("high", style_off()) == "!!!"
+    assert icon_done(style_off()) == "[✔]"
+}
