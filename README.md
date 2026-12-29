@@ -4,20 +4,26 @@ A fast, visually appealing CLI todo/notes app written in [Blood](https://blood-l
 
 ## Build & run
 
+From the repo root, with [Blood](https://github.com/anomalyco/blood) installed:
+
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-cd /home/levelling/projects/jot
 blood check
 blood test
 blood run -- --help          # built-in command reference
-blood build -o /tmp/jot      # standalone native binary
+blood build -o ./jot         # standalone native binary (ignored by git)
 ```
 
-For convenience, add an alias in your shell rc:
+To install the binary for daily use from any directory:
 
 ```sh
-alias jot='/tmp/opencode/jot'
-# or: alias jot='cd /home/levelling/projects/jot && blood run --'
+blood build --release -o "$HOME/.local/bin/jot"
+```
+
+Or add an alias to your shell rc to run straight from a checkout:
+
+```sh
+alias jot='blood run /path/to/jot --'
 ```
 
 ## Command reference
